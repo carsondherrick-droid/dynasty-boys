@@ -1,0 +1,6 @@
+{
+  "_help": "merge: {oldUserId: keepUserId} joins two Sleeper accounts into one owner. names: {userId: 'Display Name'} renames. rosters: {'2021:3': userId} assigns a roster (season:roster_id) to an owner, e.g. orphaned teams.",
+  "merge": {},
+  "names": {},
+  "rosters": {}
+}

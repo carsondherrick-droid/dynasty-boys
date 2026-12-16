@@ -1,0 +1,381 @@
+#!/usr/bin/env node
+// Pulls league history from the Sleeper API and writes compact JSON to site/data/.
+// Run: node scripts/build.js   (no dependencies; needs Node 18+)
+const fs = require('fs'), path = require('path');
+
+const ROOT = path.join(__dirname, '..');
+const LEAGUE_ID = process.env.LEAGUE_ID || '1331120780389384192';
+const API = 'https://api.sleeper.app/v1';
+const CACHE = path.join(ROOT, 'cache'), RAW = path.join(CACHE, 'raw'), OUT = path.join(ROOT, 'site', 'data');
+const HOUR = 36e5;
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const range = (a, b) => Array.from({ length: Math.max(0, b - a + 1) }, (_, i) => a + i);
+const r2 = x => Math.round((x || 0) * 100) / 100;
+const readJSON = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
+const writeJSON = (f, o) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(o)); };
+const nyDate = ms => ms ? new Date(ms).toLocaleDateString('en-CA', { timeZone: 'America/New_York' }) : '';
+// Approximate Sunday of an NFL week: week 1 Sunday = 6 days after Labor Day.
+const weekDate = (s, w) => { const d = new Date(Date.UTC(s, 8, 1)); while (d.getUTCDay() !== 1) d.setUTCDate(d.getUTCDate() + 1); d.setUTCDate(d.getUTCDate() + 6 + 7 * (w - 1)); return d.toISOString().slice(0, 10); };
+
+async function get(p) {
+  for (let i = 0; i < 5; i++) {
+    try { const r = await fetch(API + p); if (r.ok) return await r.json(); if (r.status === 404) return null; } catch {}
+    await sleep(1000 * (i + 1));
+  }
+  throw new Error('Request failed: ' + p);
+}
+
+// ---------- fetching ----------
+const pickM = m => ({ roster_id: m.roster_id, matchup_id: m.matchup_id, points: m.points, starters: m.starters, starters_points: m.starters_points, players: m.players, players_points: m.players_points });
+const pickT = t => ({ transaction_id: t.transaction_id, type: t.type, status: t.status, created: t.created, status_updated: t.status_updated, leg: t.leg, roster_ids: t.roster_ids, adds: t.adds, drops: t.drops, draft_picks: t.draft_picks, waiver_budget: t.waiver_budget, settings: t.settings });
+
+async function fetchSeason(id) {
+  const league = await get(`/league/${id}`);
+  const [users, rosters, winners, losers, tradedPicks, drafts] = await Promise.all(
+    ['users', 'rosters', 'winners_bracket', 'losers_bracket', 'traded_picks', 'drafts'].map(x => get(`/league/${id}/${x}`)));
+  const matchups = {};
+  (await Promise.all(range(1, 18).map(w => get(`/league/${id}/matchups/${w}`))))
+    .forEach((m, i) => { if (m && m.length) matchups[i + 1] = m.map(pickM); });
+  const seen = new Set(), transactions = [];
+  for (const leg of await Promise.all(range(0, 18).map(w => get(`/league/${id}/transactions/${w}`))))
+    for (const t of leg || []) if (!seen.has(t.transaction_id)) { seen.add(t.transaction_id); transactions.push(pickT(t)); }
+  for (const d of drafts || []) d.picks = (await get(`/draft/${d.draft_id}/picks`)) || [];
+  return { league, users: users || [], rosters: rosters || [], winners: winners || [], losers: losers || [], tradedPicks: tradedPicks || [], drafts: drafts || [], matchups, transactions };
+}
+
+async function loadSeasons() {
+  const out = []; let id = LEAGUE_ID;
+  while (id && id !== '0') {
+    const f = path.join(RAW, id + '.json'); let d = readJSON(f);
+    if (d && d.league.status === 'complete') console.log('cached ', d.league.season);
+    else { d = await fetchSeason(id); console.log('fetched', d.league.season); if (d.league.status === 'complete') writeJSON(f, d); }
+    out.unshift(d); id = d.league.previous_league_id;
+  }
+  return out;
+}
+
+// players/nfl is ~5 MB: download at most once a day, keep [name, pos, team, age].
+async function loadPlayers() {
+  const f = path.join(CACHE, 'players.json'); let c = readJSON(f);
+  if (!c || Date.now() - c.fetched > 23 * HOUR) {
+    console.log('downloading players/nfl');
+    const all = await get('/players/nfl'), p = {};
+    for (const [id, x] of Object.entries(all))
+      p[id] = [x.full_name || [x.first_name, x.last_name].filter(Boolean).join(' '), x.position || '', x.team || '', x.age || null];
+    c = { fetched: Date.now(), players: p }; writeJSON(f, c);
+  }
+  return c.players;
+}
+
+function weeksForRound(set, r, rounds) {
+  const pws = set.playoff_week_start, t = set.playoff_round_type || 0;
+  if (t === 2) return [pws + 2 * (r - 1), pws + 2 * (r - 1) + 1];   // every round two weeks
+  if (t === 1 && r === rounds) return [pws + r - 1, pws + r];        // two-week final
+  return [pws + r - 1];
+}
+
+// ---------- build ----------
+async function main() {
+  fs.mkdirSync(RAW, { recursive: true });
+  const [seasons, P] = await Promise.all([loadSeasons(), loadPlayers()]);
+  const OV = readJSON(path.join(ROOT, 'owners.json'), {});
+  const canon = u => (OV.merge || {})[u] || u;
+
+  const owners = {}, G = [], TW = [], ctx = [], pickIndex = {}, titles = {}, events = [];
+  const pOwners = {}, evs = {};
+  const touch = (pid, o) => { if (pid && pid !== '0' && o) (pOwners[pid] ??= new Set()).add(o); };
+  const ev = (pid, e) => (evs[pid] ??= []).push(e);
+  const firstSeason = +seasons[0].league.season;
+
+  for (const d of seasons) {
+    const L = d.league, s = +L.season, set = L.settings || {}, pws = set.playoff_week_start || 99;
+    const complete = L.status === 'complete', lastWk = complete ? 18 : (set.last_scored_leg || 0), N = d.rosters.length;
+    const users = Object.fromEntries(d.users.map(u => [u.user_id, u]));
+
+    // owners (Sleeper user_id, with owners.json overrides)
+    const rid2o = {};
+    for (const r of d.rosters) {
+      const o = canon((OV.rosters || {})[`${s}:${r.roster_id}`] || r.owner_id || `orphan-${s}-${r.roster_id}`);
+      rid2o[r.roster_id] = o;
+      const u = users[r.owner_id] || {};
+      const ow = owners[o] ??= { name: o, avatar: null, teams: {}, rosters: {}, co: {} };
+      if (u.display_name) ow.name = u.display_name;
+      if (u.avatar) ow.avatar = `https://sleepercdn.com/avatars/thumbs/${u.avatar}`;
+      ow.teams[s] = u.metadata?.team_name || u.display_name || ow.name;
+      ow.rosters[s] = r.roster_id;
+      if (r.co_owners?.length) ow.co[s] = r.co_owners.map(c => users[c]?.display_name || c);
+    }
+
+    const wk = {};
+    for (const [w, arr] of Object.entries(d.matchups)) if (+w <= lastWk) {
+      wk[w] = {};
+      for (const m of arr) { wk[w][m.roster_id] = m; for (const p of m.players || []) touch(p, rid2o[m.roster_id]); }
+    }
+    if (!complete) for (const r of d.rosters) for (const p of r.players || []) touch(p, rid2o[r.roster_id]);
+    const ptsOf = (rid, ws) => r2(ws.reduce((a, w) => a + (wk[w]?.[rid]?.points || 0), 0));
+
+    const sg = [];
+    const push = (w, type, ra, rb, ap, bp, win, multi) => {
+      const g = { s, w, type, a: rid2o[ra], b: rid2o[rb], ap: r2(ap), bp: r2(bp), win };
+      if (multi) g.multi = true; sg.push(g); G.push(g);
+    };
+    // regular season games
+    for (const w of Object.keys(wk).map(Number).filter(w => w < pws)) {
+      const byM = {};
+      for (const m of Object.values(wk[w])) if (m.matchup_id != null) (byM[m.matchup_id] ??= []).push(m);
+      for (const [x, y] of Object.values(byM)) if (y) {
+        const ap = r2(x.points), bp = r2(y.points);
+        push(w, 'reg', x.roster_id, y.roster_id, ap, bp, ap > bp ? rid2o[x.roster_id] : ap < bp ? rid2o[y.roster_id] : null);
+      }
+    }
+    // playoffs (winners bracket) and consolation (losers bracket)
+    const rounds = Math.max(0, ...d.winners.map(m => m.r)), wkType = {};
+    const doBracket = (arr, type) => arr.map(m => {
+      const ws = weeksForRound(set, m.r, rounds), last = ws[ws.length - 1];
+      const ra = typeof m.t1 === 'number' ? m.t1 : null, rb = typeof m.t2 === 'number' ? m.t2 : null;
+      const out = { r: m.r, m: m.m, p: m.p || null, a: ra ? rid2o[ra] : null, b: rb ? rid2o[rb] : null, ap: null, bp: null, w: null, weeks: ws };
+      for (const w of ws) for (const rid of [ra, rb]) if (rid) wkType[`${w}:${rid}`] = type;
+      if (ra && rb && ws.every(w => wk[w]?.[ra] && wk[w]?.[rb])) {
+        out.ap = ptsOf(ra, ws); out.bp = ptsOf(rb, ws);
+        out.w = rid2o[type === 'po' && m.w ? m.w : (out.ap >= out.bp ? ra : rb)];
+        push(last, type, ra, rb, out.ap, out.bp, out.w, ws.length > 1);
+      }
+      return out;
+    });
+    const winners = doBracket(d.winners, 'po'), losers = doBracket(d.losers, 'cons');
+
+    // weekly lineups
+    const weeks = {};
+    for (const w of Object.keys(wk).map(Number)) {
+      weeks[w] = { games: sg.filter(g => g.w === w).map(g => [g.a, g.ap, g.b, g.bp, g.type]), teams: {} };
+      for (const [rid, m] of Object.entries(wk[w])) {
+        const o = rid2o[rid], type = w < pws ? 'reg' : (wkType[`${w}:${rid}`] || 'none');
+        const st = m.starters || [], sp = (m.starters_points || []).map(r2), ss = new Set(st);
+        const b = r2((m.players || []).filter(p => !ss.has(p)).reduce((a, p) => a + (m.players_points?.[p] || 0), 0));
+        weeks[w].teams[o] = { p: r2(m.points), type, s: st, sp, b };
+        TW.push({ s, w, o, type, st, sp });
+      }
+    }
+
+    // regular-season standings (wins, then points for)
+    const tbl = {};
+    for (const r of d.rosters) tbl[r.roster_id] = { o: rid2o[r.roster_id], rid: r.roster_id, w: 0, l: 0, t: 0, pf: 0, pa: 0 };
+    const byO = Object.fromEntries(Object.values(tbl).map(t => [t.o, t]));
+    for (const g of sg) if (g.type === 'reg') {
+      const A = byO[g.a], B = byO[g.b];
+      A.pf += g.ap; A.pa += g.bp; B.pf += g.bp; B.pa += g.ap;
+      if (g.ap > g.bp) { A.w++; B.l++; } else if (g.ap < g.bp) { B.w++; A.l++; } else { A.t++; B.t++; }
+    }
+    if (set.league_average_match === 1) for (const w of Object.keys(wk).map(Number).filter(w => w < pws)) {
+      const ps = Object.entries(wk[w]).map(([rid, m]) => [rid, m.points || 0]), v = ps.map(x => x[1]).sort((a, b) => a - b);
+      const med = (v[(v.length - 1) >> 1] + v[v.length >> 1]) / 2;
+      for (const [rid, p] of ps) { const t = tbl[rid]; p > med ? t.w++ : p < med ? t.l++ : t.t++; }
+    }
+    const pct = t => (t.w + t.t / 2) / Math.max(1, t.w + t.l + t.t);
+    const standings = Object.values(tbl).map(t => ({ ...t, pf: r2(t.pf), pa: r2(t.pa) })).sort((a, b) => pct(b) - pct(a) || b.pf - a.pf);
+    standings.forEach((t, i) => t.rank = i + 1);
+
+    // final places: winners bracket p-values; last place = points-loser of the consolation
+    // final between two teams that both lost their earlier consolation game.
+    let champ = null, runner = null, lastPlace = null, finalWeek = null;
+    if (complete) {
+      const place = {};
+      for (const m of winners) if (m.p && m.w) { place[m.w] = m.p; place[m.w === m.a ? m.b : m.a] = m.p + 1; }
+      const lr = Math.max(0, ...losers.map(m => m.r));
+      const lost = o => losers.some(m => m.r < lr && m.ap != null && ((m.a === o && m.ap < m.bp) || (m.b === o && m.bp < m.ap)));
+      const fin = losers.filter(m => m.r === lr && m.ap != null), bottom = fin.find(m => lost(m.a) && lost(m.b));
+      if (bottom) { const lo = bottom.ap < bottom.bp ? bottom.a : bottom.b; place[lo] = N; place[lo === bottom.a ? bottom.b : bottom.a] = N - 1; }
+      const wonFin = o => fin.some(m => m !== bottom && m.w === o) ? 1 : 0;
+      const used = new Set(Object.values(place)), free = range(1, N).filter(p => !used.has(p));
+      standings.filter(t => !place[t.o]).sort((a, b) => wonFin(b.o) - wonFin(a.o) || a.rank - b.rank).forEach((t, i) => place[t.o] = free[i]);
+      standings.forEach(t => t.place = place[t.o]);
+      const by = n => standings.find(t => t.place === n)?.o || null;
+      champ = by(1); runner = by(2); lastPlace = by(N);
+      const final = winners.find(m => m.p === 1);
+      if (final && champ) {
+        finalWeek = final.weeks[final.weeks.length - 1];
+        for (const pid of wk[finalWeek]?.[owners[champ].rosters[s]]?.players || []) (titles[pid] ??= []).push(s);
+        events.push({ d: weekDate(s, finalWeek), t: 'title', s, o: champ });
+      }
+    }
+
+    // drafts (startup = first season's big draft; otherwise rookie draft)
+    const drafts = [];
+    for (const dr of d.drafts) {
+      if (!dr.picks?.length) continue;
+      // draft list lacks slot_to_roster_id: derive it from draft_order (user -> slot) and rosters (user -> roster)
+      const u2r = Object.fromEntries(d.rosters.filter(r => r.owner_id).map(r => [r.owner_id, r.roster_id]));
+      const slot = dr.slot_to_roster_id || Object.fromEntries(Object.entries(dr.draft_order || {}).map(([u, sl]) => [sl, u2r[u]]));
+      const teams = dr.settings?.teams || N;
+      const startup = s === firstSeason && (dr.settings?.rounds || 0) >= 10;
+      const picks = dr.picks.map(p => {
+        const orig = slot[p.draft_slot], pir = p.pick_no - (p.round - 1) * teams;
+        const x = { r: p.round, n: p.pick_no, l: `${p.round}.${String(pir).padStart(2, '0')}`, o: rid2o[p.roster_id], from: orig != null ? rid2o[orig] : null, pid: p.player_id };
+        touch(p.player_id, x.o);
+        ev(p.player_id, [dr.start_time, 'draft', x.o, (startup ? 'Startup ' : `${dr.season} Rookie `) + x.l]);
+        if (!startup && orig != null) pickIndex[`${dr.season}:${p.round}:${orig}`] = { pid: p.player_id, o: x.o, l: x.l };
+        return x;
+      });
+      drafts.push({ id: dr.draft_id, season: +dr.season, startup, type: dr.type, rounds: dr.settings?.rounds, start: dr.start_time, picks });
+      events.push({ d: nyDate(dr.start_time), t: 'draft', s: +dr.season, startup });
+    }
+
+    const settings = { pws, playoffTeams: set.playoff_teams, rounds, roundType: set.playoff_round_type || 0, median: set.league_average_match === 1, lastWeek: lastWk, teams: N };
+    writeJSON(path.join(OUT, 'seasons', `${s}.json`), { s, id: L.league_id, status: L.status, name: L.name, settings, scoring: L.scoring_settings, positions: L.roster_positions, standings, winners, losers, drafts, weeks });
+    ctx.push({ s, d, rid2o, complete, champ, runner, last: lastPlace, finalWeek, standings, drafts, winners, settings, id: L.league_id, status: L.status });
+  }
+
+  // ---------- player starter points ----------
+  const pts = {}, ptsLog = {}, startersBy = {};
+  for (const t of TW) {
+    if (t.type !== 'reg' && t.type !== 'po') continue;
+    const k = t.type === 'reg' ? 0 : 1;
+    t.st.forEach((pid, i) => {
+      if (!pid || pid === '0') return;
+      const p = t.sp[i] || 0;
+      ((pts[pid] ??= {})[t.o] ??= [0, 0])[k] += p;
+      (ptsLog[pid] ??= []).push([t.s * 100 + t.w, t.o, p]);
+      ((startersBy[t.o] ??= {})[t.s] ??= new Set()).add(pid);
+    });
+  }
+
+  // ---------- transactions ----------
+  const trades = [], moves = {}, tradedN = {};
+  const mv = o => moves[o] ??= { trades: 0, waiver: 0, fa: 0, partners: {} };
+  const side = (sides, o) => sides[o] ??= { players: [], picks: [], faab: 0 };
+  for (const c of ctx) {
+    const { s, d, rid2o } = c, o = rid => rid2o[rid];
+    const txs = d.transactions.filter(t => t.status === 'complete').sort((a, b) => (a.status_updated || a.created) - (b.status_updated || b.created));
+    for (const t of txs) {
+      // trades: Sleeper's app shows the proposal date (created), not the completion date
+      const ts = t.type === 'trade' ? t.created : (t.status_updated || t.created), leg = t.leg || 0, adds = t.adds || {}, drops = t.drops || {};
+      if (t.type === 'trade') {
+        const parts = (t.roster_ids || []).map(o), sides = {};
+        parts.forEach(p => side(sides, p));
+        for (const [pid, rid] of Object.entries(adds)) {
+          const to = o(rid), from = drops[pid] != null ? o(drops[pid]) : null;
+          side(sides, to).players.push(pid); tradedN[pid] = (tradedN[pid] || 0) + 1; touch(pid, to);
+          ev(pid, [ts, 'trade', to, from, t.transaction_id]);
+        }
+        for (const [pid, rid] of Object.entries(drops)) if (adds[pid] == null) ev(pid, [ts, 'drop', o(rid), 'trade']);
+        for (const dp of t.draft_picks || []) {
+          const map = ctx.find(x => x.s === +dp.season)?.rid2o || rid2o, res = pickIndex[`${dp.season}:${dp.round}:${dp.roster_id}`];
+          side(sides, o(dp.owner_id)).picks.push({ s: +dp.season, r: dp.round, orig: map[dp.roster_id], from: o(dp.previous_owner_id), ...(res ? { pid: res.pid, l: res.l, by: res.o } : {}) });
+        }
+        for (const b of t.waiver_budget || []) side(sides, o(b.receiver)).faab += b.amount;
+        // "who won": starter points each side's incoming players scored for that side since the trade week
+        const key = s * 100 + leg;
+        for (const [to, sd] of Object.entries(sides)) {
+          const ids = [...sd.players, ...sd.picks.map(p => p.pid).filter(Boolean)];
+          sd.value = r2(ids.reduce((a, pid) => a + (ptsLog[pid] || []).filter(x => x[1] === to && x[0] >= key).reduce((b, x) => b + x[2], 0), 0));
+        }
+        trades.push({ id: t.transaction_id, s, w: leg, d: nyDate(ts), ts, owners: parts, sides });
+        events.push({ d: nyDate(ts), t: 'trade', s, id: t.transaction_id });
+        for (const p of parts) { mv(p).trades++; for (const q of parts) if (q !== p) mv(p).partners[q] = (mv(p).partners[q] || 0) + 1; }
+      } else {
+        const who = o((t.roster_ids || [])[0]);
+        if (who && t.type === 'waiver') mv(who).waiver++; else if (who && t.type === 'free_agent') mv(who).fa++;
+        const kind = t.type === 'commissioner' ? 'commish' : t.type;
+        for (const [pid, rid] of Object.entries(adds)) { touch(pid, o(rid)); ev(pid, [ts, 'add', o(rid), kind, t.settings?.waiver_bid ?? null]); }
+        for (const [pid, rid] of Object.entries(drops)) ev(pid, [ts, 'drop', o(rid), kind]);
+      }
+    }
+  }
+  trades.sort((a, b) => b.ts - a.ts);
+
+  // ---------- league-wide stats ----------
+  const all = {}, h2h = {};
+  const A = o => all[o] ??= { reg: { w: 0, l: 0, t: 0, pf: 0, pa: 0 }, po: { w: 0, l: 0, pf: 0, pa: 0 }, titles: [], runnerUps: [], lasts: [], playoffs: [], seasons: [] };
+  const H = (a, b) => ((h2h[a] ??= {})[b] ??= { reg: [0, 0, 0], po: [0, 0] });
+  for (const c of ctx) {
+    for (const t of c.standings) { const x = A(t.o); x.seasons.push(c.s); for (const k of ['w', 'l', 't', 'pf', 'pa']) x.reg[k] += t[k]; }
+    if (c.champ) A(c.champ).titles.push(c.s);
+    if (c.runner) A(c.runner).runnerUps.push(c.s);
+    if (c.last) A(c.last).lasts.push(c.s);
+    new Set(c.winners.flatMap(m => [m.a, m.b]).filter(Boolean)).forEach(o => A(o).playoffs.push(c.s));
+  }
+  const games = G.filter(g => g.type === 'reg' || g.type === 'po');
+  for (const g of games) {
+    if (g.type === 'po') {
+      const a = A(g.a).po, b = A(g.b).po; a.pf += g.ap; a.pa += g.bp; b.pf += g.bp; b.pa += g.ap;
+      const [w, l] = g.win === g.a ? [g.a, g.b] : [g.b, g.a]; A(w).po.w++; A(l).po.l++; H(w, l).po[0]++; H(l, w).po[1]++;
+    } else if (g.win) { const l = g.win === g.a ? g.b : g.a; H(g.win, l).reg[0]++; H(l, g.win).reg[1]++; }
+    else { H(g.a, g.b).reg[2]++; H(g.b, g.a).reg[2]++; }
+  }
+  for (const x of Object.values(all)) for (const k of ['reg', 'po']) { x[k].pf = r2(x[k].pf); x[k].pa = r2(x[k].pa); }
+
+  const top = (arr, f, n = 10) => [...arr].sort(f).slice(0, n);
+  const records = {};
+  for (const type of ['reg', 'po']) {
+    const gs = games.filter(g => g.type === type && !g.multi);
+    const sc = gs.flatMap(g => [{ s: g.s, w: g.w, o: g.a, p: g.ap, opp: g.b, op: g.bp }, { s: g.s, w: g.w, o: g.b, p: g.bp, opp: g.a, op: g.ap }]);
+    const mg = gs.filter(g => g.win).map(g => { const aw = g.win === g.a; return { s: g.s, w: g.w, win: g.win, wp: aw ? g.ap : g.bp, lose: aw ? g.b : g.a, lp: aw ? g.bp : g.ap, m: r2(Math.abs(g.ap - g.bp)) }; });
+    records[type] = { high: top(sc, (a, b) => b.p - a.p), low: top(sc, (a, b) => a.p - b.p), blowouts: top(mg, (a, b) => b.m - a.m), narrow: top(mg.filter(x => x.m > 0), (a, b) => a.m - b.m) };
+  }
+  // regular-season streaks, carried across seasons
+  const runs = { W: [], L: [] }, seq = {};
+  for (const g of games.filter(g => g.type === 'reg').sort((a, b) => a.s - b.s || a.w - b.w))
+    for (const o of [g.a, g.b]) (seq[o] ??= []).push({ s: g.s, w: g.w, r: g.win == null ? 'T' : g.win === o ? 'W' : 'L' });
+  for (const [o, list] of Object.entries(seq)) {
+    let cur = null;
+    list.forEach((x, i) => {
+      if (cur && cur.r === x.r) { cur.n++; cur.to = [x.s, x.w]; } else { if (cur && cur.r !== 'T') runs[cur.r].push(cur); cur = { o, r: x.r, n: 1, from: [x.s, x.w], to: [x.s, x.w] }; }
+      if (i === list.length - 1 && cur.r !== 'T') { cur.active = true; runs[cur.r].push(cur); }
+    });
+  }
+  records.streaks = { win: top(runs.W, (a, b) => b.n - a.n, 5), lose: top(runs.L, (a, b) => b.n - a.n, 5) };
+  const seasonRows = ctx.filter(c => c.complete).flatMap(c => c.standings.map(t => ({ s: c.s, o: t.o, w: t.w, l: t.l, t: t.t, pf: t.pf, place: t.place, pct: (t.w + t.t / 2) / Math.max(1, t.w + t.l + t.t) })));
+  records.bestSeasons = top(seasonRows, (a, b) => b.pct - a.pct || b.pf - a.pf, 5);
+  records.worstSeasons = top(seasonRows, (a, b) => a.pct - b.pct || a.pf - b.pf, 5);
+
+  // owner profiles
+  const ownerStats = {};
+  for (const o of Object.keys(owners)) {
+    const m = moves[o] || { trades: 0, waiver: 0, fa: 0, partners: {} };
+    const tp = Object.entries(m.partners).sort((a, b) => b[1] - a[1])[0];
+    const scorers = Object.entries(pts).filter(([, v]) => v[o]).map(([pid, v]) => [pid, r2(v[o][0] + v[o][1])]).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    ownerStats[o] = {
+      trades: m.trades, waiver: m.waiver, fa: m.fa, partners: m.partners, topPartner: tp ? { o: tp[0], n: tp[1] } : null,
+      starters: Object.fromEntries(Object.entries(startersBy[o] || {}).map(([s, set]) => [s, set.size])),
+      draft: ctx.flatMap(c => c.drafts.flatMap(dr => dr.picks.filter(p => p.o === o).map(p => ({ s: dr.season, l: p.l, pid: p.pid, startup: dr.startup })))),
+      top5: scorers,
+      best: top(seasonRows.filter(r => r.o === o), (a, b) => (a.place || 99) - (b.place || 99) || b.pct - a.pct, 1)[0] || null,
+    };
+  }
+
+  // weekly top score events for "this day in league history"
+  const wkTop = {};
+  for (const g of games) if (!g.multi) for (const [o, p] of [[g.a, g.ap], [g.b, g.bp]]) {
+    const k = `${g.s}:${g.w}`; if (!wkTop[k] || p > wkTop[k].p) wkTop[k] = { d: weekDate(g.s, g.w), t: 'high', s: g.s, w: g.w, o, p };
+  }
+  events.push(...Object.values(wkTop));
+  events.sort((a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : 0);
+
+  // players: everyone ever rostered, drafted, traded or started
+  const ids = new Set([...Object.keys(pOwners), ...Object.keys(evs), ...Object.keys(pts)]);
+  const players = {};
+  for (const pid of ids) {
+    if (!pid || pid === '0') continue;
+    const [n, p, t, a] = P[pid] || [`Unknown player ${pid}`, '', '', null];
+    const pp = Object.fromEntries(Object.entries(pts[pid] || {}).map(([o, v]) => [o, [r2(v[0]), r2(v[1])]]));
+    players[pid] = { n, p, t, a, pts: pp, titles: titles[pid] || [], traded: tradedN[pid] || 0, owners: [...(pOwners[pid] || [])],
+      ev: (evs[pid] || []).sort((x, y) => (x[0] || 0) - (y[0] || 0)).map(([ts, ...rest]) => [nyDate(ts), ...rest]) };
+  }
+  const tot = pid => Object.values(players[pid].pts).reduce((a, v) => a + v[0] + v[1], 0);
+  const lead = (f, n = 25) => [...ids].filter(pid => players[pid] && f(pid) > 0).map(pid => [pid, r2(f(pid))]).sort((a, b) => b[1] - a[1]).slice(0, n);
+  const leaders = { titles: lead(pid => players[pid].titles.length), traded: lead(pid => players[pid].traded), teams: lead(pid => players[pid].owners.length), points: lead(tot) };
+
+  const cur = ctx[ctx.length - 1];
+  writeJSON(path.join(OUT, 'league.json'), {
+    updated: new Date().toISOString(), leagueId: LEAGUE_ID, current: cur.s, name: cur.d.league.name, avatar: cur.d.league.avatar,
+    seasons: ctx.map(c => ({ s: c.s, id: c.id, status: c.status, champ: c.champ, runner: c.runner, last: c.last, ...c.settings })),
+    owners: Object.fromEntries(Object.entries(owners).map(([o, x]) => [o, { ...x, name: (OV.names || {})[o] || x.name }])),
+  });
+  writeJSON(path.join(OUT, 'stats.json'), { allTime: all, h2h, records, owners: ownerStats, leaders, events });
+  writeJSON(path.join(OUT, 'trades.json'), trades);
+  writeJSON(path.join(OUT, 'players.json'), players);
+  console.log(`done: ${ctx.length} seasons, ${G.length} games, ${trades.length} trades, ${ids.size} players`);
+}
+
+main().catch(e => { console.error(e); process.exit(1); });

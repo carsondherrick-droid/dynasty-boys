@@ -1,0 +1,43 @@
+# Rebuilds the data from Sleeper and publishes the site to GitHub Pages.
+# Runs nightly, on every push to main, and on demand (Actions tab -> Run workflow).
+name: Build and deploy
+on:
+  schedule:
+    - cron: '0 9 * * *'   # 09:00 UTC = 4-5 AM US Eastern
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Keeps finished seasons and the daily players file between runs.
+      - uses: actions/cache@v4
+        with:
+          path: cache
+          key: sleeper-${{ github.run_id }}
+          restore-keys: sleeper-
+      - run: node scripts/build.js
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
