@@ -35,9 +35,16 @@ Never print big data into the conversation; inspect with tiny node one-liners (c
 - Trade dates use `created` (proposal date, matches Sleeper app); adds/drops use status_updated.
 - Week dates are approximate (week 1 Sunday = Labor Day + 6).
 
+## Hosting
+Live: https://carsondherrick-droid.github.io/dynasty-boys/  Repo: github.com/carsondherrick-droid/dynasty-boys (public, branch main).
+gh CLI was downloaded to a temp folder (not installed); if `gh` is missing, re-download from github.com/cli/cli releases and `gh auth login`.
+`.github/workflows/nightly.yml`: nightly (09:00 UTC), on push to main, or manual. Runs build.js (cache/ kept via actions/cache),
+deploys site/ to GitHub Pages (Pages source = GitHub Actions). cache/ and site/data/ are gitignored (generated).
+Repo must be public for free Pages. GitHub pauses scheduled workflows after 60 days with no commits: re-enable in Actions tab.
+
 ## Status
 Site: `site/index.html`, `style.css`, `app.js` (routes object maps hash -> async page fn returning HTML; helpers own(), ply(), pick(), tradeCard()).
 Preview: `node scripts/serve.js` (port 8080; .claude/launch.json "site").
 Helpers also: tabs(id,{label:html}), pct(), wk(s,w). After editing app.js, reload the preview (browser caches it).
-Done: data script, Home, History, Seasons (#/seasons, #/season/<year>), Owners (#/owners, #/owner/<id>), Players (#/players), Player journey (#/player/<id>), Trades (#/trades, #/trade/<id>). All V1 pages done. Next: hosting. Original page list: Season, Owners, Players, Player journey, Trades), then GitHub Pages + nightly Action.
+Done: data script, Home, History, Seasons (#/seasons, #/season/<year>), Owners (#/owners, #/owner/<id>), Players (#/players), Player journey (#/player/<id>), Trades (#/trades, #/trade/<id>). All V1 pages done and hosted. Original page list: Season, Owners, Players, Player journey, Trades), then GitHub Pages + nightly Action.
 V2 ideas (not built): power rankings, luck index, bench points (data already in weeks.teams.b), recaps, pick tracker, roster age.
