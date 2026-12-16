@@ -17,13 +17,10 @@ const ply = pid => { const p = P[pid]; return p ? `<a href="#/player/${pid}">${e
 const pick = k => k.pid ? `${k.s} ${k.l} ${ply(k.pid)}` : `${k.s} Round ${k.r}${k.orig ? ` (${esc(L.owners[k.orig]?.name)}'s)` : ''}`;
 const date = d => d ? new Date(d + 'T12:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
 
-// "Who won it": the side whose incoming players scored the most starter points for them since the trade.
 function tradeCard(t) {
-  const vals = Object.values(t.sides).map(s => s.value), best = Math.max(...vals), clear = best > 0 && vals.filter(v => v === best).length === 1;
   const sides = Object.entries(t.sides).map(([o, s]) => {
     const items = [...s.players.map(ply), ...s.picks.map(pick), ...(s.faab ? [`$${s.faab} FAAB`] : [])];
-    const won = clear && s.value === best;
-    return `<div class="side ${won ? 'won' : ''}">${own(o)} got${won ? ' <span class="badge">Winning</span>' : ''}<ul>${items.map(i => `<li>${i}</li>`).join('') || '<li class="muted">nothing</li>'}</ul>
+    return `<div class="side">${own(o)} got<ul>${items.map(i => `<li>${i}</li>`).join('') || '<li class="muted">nothing</li>'}</ul>
       <div class="muted">${num(s.value)} starter pts since</div></div>`;
   }).join('');
   return `<div class="trade"><div class="muted"><a href="#/trade/${t.id}">${date(t.d)}</a> · ${t.s} Week ${t.w}</div><div class="sides">${sides}</div></div>`;
@@ -293,7 +290,7 @@ async function trades() {
   return `<h1>Trades</h1><div class="card filters">
     ${sel('fo', 'All owners', Object.entries(L.owners).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([o, x]) => `<option value="${o}">${esc(x.name)}</option>`).join(''))}
     ${sel('fs', 'All seasons', [...L.seasons].reverse().map(s => `<option>${s.s}</option>`).join(''))}
-    <p class="muted">"Winning" = the side whose incoming players (including players drafted with incoming picks) scored the most starter points for that team since the trade.</p></div>
+    <p class="muted">"Starter pts since" = points the incoming players (including players drafted with incoming picks) scored in that team's starting lineup since the trade.</p></div>
     <div class="card" id="tlist"></div>`;
 }
 
