@@ -15,13 +15,16 @@ const own = (o, avatar = true) => {
 };
 const ply = pid => { const p = P[pid]; return p ? `<a href="#/player/${pid}">${esc(p.n)}</a> <span class="pos">${esc(p.p)}</span>` : esc(pid); };
 const pick = k => k.pid ? `${k.s} ${k.l} ${ply(k.pid)}` : `${k.s} Round ${k.r}${k.orig ? ` (${esc(L.owners[k.orig]?.name)}'s)` : ''}`;
+const sgn = x => (x > 0 ? '+' : '') + (x ?? 0).toFixed(1);
+const post = a => ({ w: a.po.w + a.cons.w, l: a.po.l + a.cons.l, pf: a.po.pf + a.cons.pf, pa: a.po.pa + a.cons.pa });
 const date = d => d ? new Date(d + 'T12:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
 
 function tradeCard(t) {
   const sides = Object.entries(t.sides).map(([o, s]) => {
     const items = [...s.players.map(ply), ...s.picks.map(pick), ...(s.faab ? [`$${s.faab} FAAB`] : [])];
+    const m = (k, label, v) => `<div class="${t.win?.[k] === o ? 'won' : 'muted'}">${t.win?.[k] === o ? '✓ ' : ''}${v} ${label}</div>`;
     return `<div class="side">${own(o)} got<ul>${items.map(i => `<li>${i}</li>`).join('') || '<li class="muted">nothing</li>'}</ul>
-      <div class="muted">${num(s.value)} starter pts since</div></div>`;
+      ${m('value', 'starter pts since', num(s.value))}${m('total', 'total pts since', num(s.total))}${L.ktc.on ? m('ktc', 'KTC value now', (s.ktc || 0).toLocaleString()) : ''}</div>`;
   }).join('');
   return `<div class="trade"><div class="muted"><a href="#/trade/${t.id}">${date(t.d)}</a> · ${t.s} Week ${t.w}</div><div class="sides">${sides}</div></div>`;
 }
@@ -106,7 +109,20 @@ async function history() {
       ${byPct.map(o => { const r = A[o].reg; return `<tr><td>${own(o)}</td><td class="n">${A[o].seasons.length}</td><td class="n">${rec(r.w, r.l, r.t) }</td><td class="n">${pct(r.w, r.l, r.t)}</td><td class="n">${num(r.pf)}</td><td class="n">${num(r.pa)}</td></tr>`; }).join('')}</table></div>`,
     'Playoffs': `<div class="scroll"><table><tr><th>Owner</th><th class="n">Titles</th><th class="n">2nd</th><th class="n">Apps</th><th class="n">W-L</th><th class="n">PF</th><th class="n">Last</th></tr>
       ${[...ids].sort((a, b) => A[b].titles.length - A[a].titles.length || A[b].po.w - A[a].po.w).map(o => { const r = A[o]; return `<tr><td>${own(o)}</td><td class="n">${r.titles.length}</td><td class="n">${r.runnerUps.length}</td><td class="n">${r.playoffs.length}</td><td class="n">${rec(r.po.w, r.po.l)}</td><td class="n">${num(r.po.pf)}</td><td class="n">${r.lasts.length}</td></tr>`; }).join('')}</table></div>`,
-  })}<div class="muted">Playoffs = winners bracket only (consolation games not counted).</div></div>`;
+    'All postseason': `<div class="scroll"><table><tr><th>Owner</th><th class="n">W-L</th><th class="n">Pct</th><th class="n">PF</th><th class="n">PA</th></tr>
+      ${[...ids].sort((a, b) => pct(post(A[b]).w, post(A[b]).l) - pct(post(A[a]).w, post(A[a]).l) || post(A[b]).w - post(A[a]).w).map(o => { const r = post(A[o]); return `<tr><td>${own(o)}</td><td class="n">${rec(r.w, r.l)}</td><td class="n">${pct(r.w, r.l)}</td><td class="n">${num(r.pf)}</td><td class="n">${num(r.pa)}</td></tr>`; }).join('')}</table></div>`,
+    'Loser bracket': `<div class="scroll"><table><tr><th>Owner</th><th class="n">W-L</th><th class="n">Pct</th><th class="n">PF</th><th class="n">PA</th></tr>
+      ${[...ids].sort((a, b) => A[b].cons.w - A[a].cons.w || A[a].cons.l - A[b].cons.l).map(o => { const r = A[o].cons; return `<tr><td>${own(o)}</td><td class="n">${rec(r.w, r.l)}</td><td class="n">${pct(r.w, r.l)}</td><td class="n">${num(r.pf)}</td><td class="n">${num(r.pa)}</td></tr>`; }).join('')}</table></div>`,
+  })}<div class="muted">Playoffs = winners bracket. Loser bracket = consolation games. All postseason = every game after the regular season, either bracket.</div></div>`;
+
+  const lk = o => A[o].reg.hw - A[o].reg.xw;
+  const luckT = list => `<table><tr><th>Owner</th><th>Year</th><th class="n">Wins</th><th class="n">All-play</th><th class="n">Expected W</th><th class="n">Luck</th></tr>${list.map(x => `<tr><td>${own(x.o)}</td><td><a href="#/season/${x.s}">${x.s}</a></td><td class="n">${x.hw}</td><td class="n">${rec(x.apw, x.apl, x.apt)}</td><td class="n">${x.xw.toFixed(1)}</td><td class="n ${x.luck > 0 ? 'up' : 'down'}"><b>${sgn(x.luck)}</b></td></tr>`).join('')}</table>`;
+  const luck = `<div class="card"><h2>Luck Index</h2>${tabs('lk', {
+    'All-time': `<div class="scroll"><table><tr><th>Owner</th><th class="n">H2H W-L</th><th class="n">All-play</th><th class="n">Expected W</th><th class="n">Luck</th></tr>
+      ${[...ids].sort((a, b) => lk(b) - lk(a)).map(o => { const r = A[o].reg; return `<tr><td>${own(o)}</td><td class="n">${rec(r.hw, r.w + r.l + r.t - r.hw)}</td><td class="n">${rec(r.apw, r.apl, r.apt)}</td><td class="n">${r.xw.toFixed(1)}</td><td class="n ${lk(o) > 0 ? 'up' : 'down'}"><b>${sgn(lk(o))}</b></td></tr>`; }).join('')}</table></div>`,
+    'Luckiest seasons': `<div class="scroll">${luckT(R.luck.lucky)}</div>`,
+    'Unluckiest seasons': `<div class="scroll">${luckT(R.luck.unlucky)}</div>`,
+  })}<div class="muted">All-play = your record if you played every team every week. Expected W = all-play win rate × games. Luck = actual head-to-head wins − expected wins. Regular season only.</div></div>`;
 
   const grid = type => `<div class="scroll"><table class="h2h"><tr><th></th>${byPct.map(o => `<th title="${esc(L.owners[o].name)}"><a href="#/owner/${o}"><img class="av" src="${L.owners[o].avatar || ''}" alt="${esc(L.owners[o].name)}"></a></th>`).join('')}</tr>
     ${byPct.map(a => `<tr><th>${own(a, false)}</th>${byPct.map(b => {
@@ -130,7 +146,7 @@ async function history() {
       <p class="muted">Streaks are regular season only and carry over between seasons. Seasons ranked by regular-season win %, then points.</p>`,
   })}</div>`;
 
-  return `<h1>League History</h1>${wall}${standings}${h2h}${records}`;
+  return `<h1>League History</h1>${wall}${standings}${luck}${h2h}${records}`;
 }
 
 async function seasons() {
@@ -145,10 +161,10 @@ async function season(year) {
   const done = D.status === 'complete', rows = done ? [...D.standings].sort((a, b) => a.place - b.place) : D.standings;
 
   const standings = `<div class="card"><h2>${done ? 'Final Standings' : `Standings · through Week ${set.lastWeek}`}</h2><div class="scroll"><table>
-    <tr><th>${done ? 'Finish' : '#'}</th><th>Team</th><th class="n">W-L</th><th class="n">PF</th><th class="n">PA</th>${done ? '<th class="n">Seed</th>' : ''}</tr>
+    <tr><th>${done ? 'Finish' : '#'}</th><th>Team</th><th class="n">W-L</th><th class="n">PF</th><th class="n">PA</th><th class="n">Luck</th>${done ? '<th class="n">Seed</th>' : ''}</tr>
     ${rows.map(t => `<tr><td>${done ? (t.place === 1 ? '🏆' : t.place) : t.rank}</td><td>${own(t.o)}<div class="muted">${team(t.o)}</div></td>
-      <td class="n">${rec(t.w, t.l, t.t)}</td><td class="n">${num(t.pf)}</td><td class="n">${num(t.pa)}</td>${done ? `<td class="n">${t.rank}</td>` : ''}</tr>`).join('')}
-    </table></div><div class="muted">W-L, PF and PA are regular season only.${set.median ? ' Includes a weekly game against the league median.' : ''}</div></div>`;
+      <td class="n">${rec(t.w, t.l, t.t)}</td><td class="n">${num(t.pf)}</td><td class="n">${num(t.pa)}</td><td class="n ${t.luck > 0 ? 'up' : 'down'}">${sgn(t.luck)}</td>${done ? `<td class="n">${t.rank}</td>` : ''}</tr>`).join('')}
+    </table></div><div class="muted">W-L, PF and PA are regular season only. Luck = head-to-head wins − expected wins from the all-play record.${set.median ? ' Includes a weekly game against the league median.' : ''}</div></div>`;
 
   const roundName = (r, isWin) => r === set.rounds ? (isWin ? 'Finals' : 'Final round') : r === set.rounds - 1 ? (isWin ? 'Semifinals' : 'Consolation round ' + r) : 'Round ' + r;
   const matchName = m => m.p === 1 ? 'Championship' : m.p ? `${m.p}${['', 'st', 'nd', 'rd'][m.p] || 'th'} place game` : '';
@@ -202,16 +218,21 @@ async function owner(o) {
     ${box('Titles', a.titles.length, a.titles.join(', '))}
     ${box('Regular season', rec(a.reg.w, a.reg.l, a.reg.t), `${pct(a.reg.w, a.reg.l, a.reg.t)} · ${num(a.reg.pf)} pts`)}
     ${box('Playoffs', rec(a.po.w, a.po.l), `${a.playoffs.length} appearances · ${num(a.po.pf)} pts`)}
+    ${box('Loser bracket', rec(a.cons.w, a.cons.l), `${num(a.cons.pf)} pts`)}
+    ${box('All postseason', rec(post(a).w, post(a).l), 'both brackets')}
+    ${box('Luck', sgn(a.reg.hw - a.reg.xw), `wins vs. expected · all-play ${rec(a.reg.apw, a.reg.apl, a.reg.apt)}`)}
     ${box('Total points', num(a.reg.pf + a.po.pf), 'regular season + playoffs')}
     ${b ? box('Best season', b.s, `${ord(b.place)} place · ${rec(b.w, b.l, b.t)}`) : ''}
     ${box('Trades', st.trades, st.topPartner ? `most with ${own(st.topPartner.o, false)} (${st.topPartner.n})` : '')}
     ${box('Waiver / FA adds', `${st.waiver} / ${st.fa}`)}
+    ${st.pickup ? box('Best pickup', ply(st.pickup.pid), `${num(st.pickup.pts)} starter pts · ${st.pickup.s}`) : ''}
+    ${box('Trade record', rec(...st.tradeRec.value), `by starter pts · total pts ${rec(...st.tradeRec.total)}${L.ktc.on ? ` · KTC ${rec(...st.tradeRec.ktc)}` : ''}`)}
     </div></div>`;
 
   const bySeason = `<div class="card"><h2>Season by Season</h2><div class="scroll"><table>
-    <tr><th>Year</th><th>Team</th><th class="n">W-L</th><th class="n">PF</th><th class="n">Seed</th><th class="n">Finish</th><th class="n">Players started</th></tr>
+    <tr><th>Year</th><th>Team</th><th class="n">W-L</th><th class="n">PF</th><th class="n">Seed</th><th class="n">Finish</th><th class="n">Luck</th><th class="n">Players started</th></tr>
     ${years.map(y => { const t = SD[y].standings.find(t => t.o === o); return t ? `<tr><td><a href="#/season/${y}">${y}</a></td><td>${esc(x.teams[y] || '')}</td>
-      <td class="n">${rec(t.w, t.l, t.t)}</td><td class="n">${num(t.pf)}</td><td class="n">${t.rank}</td><td class="n">${t.place === 1 ? '🏆' : t.place ? ord(t.place) : '—'}</td><td class="n">${st.starters[y] || 0}</td></tr>` : ''; }).join('')}
+      <td class="n">${rec(t.w, t.l, t.t)}</td><td class="n">${num(t.pf)}</td><td class="n">${t.rank}</td><td class="n">${t.place === 1 ? '🏆' : t.place ? ord(t.place) : '—'}</td><td class="n">${sgn(t.luck)}</td><td class="n">${st.starters[y] || 0}</td></tr>` : ''; }).join('')}
     </table></div><div class="muted">Players started = different players in the starting lineup that season.</div></div>`;
 
   const others = Object.keys(S.allTime).filter(p => p !== o);
@@ -249,7 +270,10 @@ async function players() {
       ${board('Most Points as a Starter', Ld.points, 'pts', 'Regular season + playoffs, in this league only.')}
       ${board('Most Times Traded', Ld.traded, 'trades')}
       ${board('Most Teams', Ld.teams, 'teams', 'Different owners who rostered him.')}
-    </div>`;
+    </div>
+    <div class="card"><h2>Best Free-Agent Pickups</h2><div class="scroll"><table><tr><th>#</th><th>Player</th><th>Picked up by</th><th>When</th><th class="n">Starter pts</th></tr>
+      ${S.pickups.slice(0, 15).map((a, i) => `<tr><td>${i + 1}</td><td>${ply(a.pid)}</td><td>${own(a.o)}</td><td>${date(a.d)} <span class="muted">${a.kind === 'waiver' ? `waivers${a.bid ? ` $${a.bid}` : ''}` : 'free agent'}</span></td><td class="n"><b>${num(a.pts)}</b></td></tr>`).join('')}
+    </table></div><div class="muted">Starter points (regular season + playoffs) for the owner who picked him up, until he was dropped or traded.</div></div>`;
 }
 
 async function player(pid) {
@@ -285,12 +309,16 @@ window.filterTrades = async () => {
 };
 
 async function trades() {
+  const S = await load('stats.json');
   const sel = (id, label, opts) => `<select id="${id}" onchange="filterTrades()"><option value="">${label}</option>${opts}</select>`;
   setTimeout(filterTrades);
   return `<h1>Trades</h1><div class="card filters">
     ${sel('fo', 'All owners', Object.entries(L.owners).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([o, x]) => `<option value="${o}">${esc(x.name)}</option>`).join(''))}
     ${sel('fs', 'All seasons', [...L.seasons].reverse().map(s => `<option>${s.s}</option>`).join(''))}
-    <p class="muted">"Starter pts since" = points the incoming players (including players drafted with incoming picks) scored in that team's starting lineup since the trade.</p></div>
+    <p class="muted">Each side is scored three ways; ✓ marks the winner. Starter pts = points the incoming players (including players drafted with incoming picks) scored in that team's starting lineup since the trade. Total pts = all their points since, bench included. ${L.ktc.on ? `KTC value = today's KeepTradeCut ${esc(L.ktc.format)} value of what came in${L.ktc.asOf ? ` (as of ${date(L.ktc.asOf)})` : ''}; unused picks count as that year's mid pick.` : `KTC values not loaded yet (league format: ${esc(L.ktc.format)}).`}</p></div>
+    <div class="card"><h2>Trade Records</h2><div class="scroll"><table><tr><th>Owner</th><th class="n">Trades</th><th class="n">Starter pts W-L</th><th class="n">Total pts W-L</th>${L.ktc.on ? '<th class="n">KTC W-L</th>' : ''}</tr>
+      ${Object.keys(S.owners).filter(o => S.owners[o].trades).sort((a, b) => S.owners[b].tradeRec.value[0] - S.owners[a].tradeRec.value[0]).map(o => { const r = S.owners[o].tradeRec; return `<tr><td>${own(o)}</td><td class="n">${S.owners[o].trades}</td><td class="n">${rec(...r.value)}</td><td class="n">${rec(...r.total)}</td>${L.ktc.on ? `<td class="n">${rec(...r.ktc)}</td>` : ''}</tr>`; }).join('')}
+    </table></div><div class="muted">Trades where nobody has scored yet count for neither side.</div></div>
     <div class="card" id="tlist"></div>`;
 }
 

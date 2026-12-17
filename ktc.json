@@ -1,0 +1,6 @@
+{
+  "_help": "KeepTradeCut dynasty values, copied by hand from keeptradecut.com/dynasty-rankings with the format set to match the league (shown on the Trades page). Keys are player names as KTC shows them, or picks like \"2027 Mid 1st\" / \"2028 1st\". Players not listed count as 0.",
+  "format": "1QB",
+  "asOf": null,
+  "values": {}
+}

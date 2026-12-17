@@ -77,3 +77,6 @@ a.tile:hover { text-decoration: none; background: var(--line); }
 .filters { display: flex; flex-wrap: wrap; gap: 8px; }
 .filters select { flex: 1; min-width: 140px; padding: 9px; font: inherit; font-size: 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
 .filters p { flex-basis: 100%; margin: 0; }
+td.n.up { color: var(--win); }
+td.n.down { color: var(--loss); }
+.side .won { color: var(--win); font-weight: 600; }

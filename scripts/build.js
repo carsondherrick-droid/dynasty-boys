@@ -68,6 +68,9 @@ async function loadPlayers() {
   return c.players;
 }
 
+const normName = n => String(n).toLowerCase().replace(/\b(jr|sr|ii|iii|iv|v)\b\.?/g, '').replace(/[^a-z]/g, '');
+const ord = n => n + (['th', 'st', 'nd', 'rd'][n] || 'th');
+
 function weeksForRound(set, r, rounds) {
   const pws = set.playoff_week_start, t = set.playoff_round_type || 0;
   if (t === 2) return [pws + 2 * (r - 1), pws + 2 * (r - 1) + 1];   // every round two weeks
@@ -79,11 +82,23 @@ function weeksForRound(set, r, rounds) {
 async function main() {
   fs.mkdirSync(RAW, { recursive: true });
   const [seasons, P] = await Promise.all([loadSeasons(), loadPlayers()]);
+  // KeepTradeCut values come from ktc.json (typed in by hand). Format must match the league:
+  // superflex if a SUPER_FLEX slot or 2+ QB slots; TE premium level from bonus_rec_te.
+  const curL = seasons[seasons.length - 1].league, pos = curL.roster_positions || [];
+  const sf = pos.includes('SUPER_FLEX') || pos.filter(p => p === 'QB').length > 1;
+  const tep = { 0.5: 'TEP', 1: 'TEP+', 1.5: 'TEP++' }[curL.scoring_settings?.bonus_rec_te] || '';
+  const ktcFmt = [sf ? 'Superflex' : '1QB', tep].filter(Boolean).join(' '), KTC = readJSON(path.join(ROOT, 'ktc.json'), {});
+  const ktcOn = KTC.format === ktcFmt && Object.keys(KTC.values || {}).length > 0;
+  if (!ktcOn) console.warn(KTC.format !== ktcFmt ? `ktc.json skipped: league format is "${ktcFmt}", file says "${KTC.format}"` : "ktc.json has no values yet");
+  const ktcIdx = {}; if (ktcOn) for (const [n, v] of Object.entries(KTC.values)) ktcIdx[normName(n)] = v;
+  const ktcPlayer = pid => P[pid] ? ktcIdx[normName(P[pid][0])] || 0 : 0;
+  // shortcut: unused picks valued as "<year> Mid 1st" (or "<year> 1st"), even when the slot is known.
+  const ktcPick = (s, r) => ktcIdx[normName(`${s} Mid ${ord(r)}`)] || ktcIdx[normName(`${s} ${ord(r)}`)] || 0;
   const OV = readJSON(path.join(ROOT, 'owners.json'), {});
   const canon = u => (OV.merge || {})[u] || u;
 
   const owners = {}, G = [], TW = [], ctx = [], pickIndex = {}, titles = {}, events = [];
-  const pOwners = {}, evs = {};
+  const pOwners = {}, evs = {}, allLog = {};
   const touch = (pid, o) => { if (pid && pid !== '0' && o) (pOwners[pid] ??= new Set()).add(o); };
   const ev = (pid, e) => (evs[pid] ??= []).push(e);
   const firstSeason = +seasons[0].league.season;
@@ -154,6 +169,7 @@ async function main() {
         const st = m.starters || [], sp = (m.starters_points || []).map(r2), ss = new Set(st);
         const b = r2((m.players || []).filter(p => !ss.has(p)).reduce((a, p) => a + (m.players_points?.[p] || 0), 0));
         weeks[w].teams[o] = { p: r2(m.points), type, s: st, sp, b };
+        if (type === 'reg' || type === 'po') for (const pid of m.players || []) (allLog[pid] ??= []).push([s * 100 + w, o, m.players_points?.[pid] || 0]);
         TW.push({ s, w, o, type, st, sp });
       }
     }
@@ -172,6 +188,17 @@ async function main() {
       const med = (v[(v.length - 1) >> 1] + v[v.length >> 1]) / 2;
       for (const [rid, p] of ps) { const t = tbl[rid]; p > med ? t.w++ : p < med ? t.l++ : t.t++; }
     }
+    // luck: head-to-head wins (no median game) minus expected wins from the all-play record (vs. every team, every week)
+    for (const t of Object.values(tbl)) Object.assign(t, { hw: 0, apw: 0, apl: 0, apt: 0, xw: 0 });
+    for (const g of sg) if (g.type === 'reg' && g.win) byO[g.win].hw++; else if (g.type === 'reg') { byO[g.a].hw += 0.5; byO[g.b].hw += 0.5; }
+    for (const w of Object.keys(wk).map(Number).filter(w => w < pws)) {
+      const ps = Object.entries(wk[w]).map(([rid, m]) => [rid, m.points || 0]);
+      for (const [rid, p] of ps) { const t = tbl[rid]; if (!t) continue;
+        for (const [r2id, q] of ps) if (r2id !== rid) p > q ? t.apw++ : p < q ? t.apl++ : t.apt++;
+        t.xw += (ps.filter(x => x[1] < p).length + (ps.filter(x => x[1] === p).length - 1) / 2) / Math.max(1, ps.length - 1); }
+    }
+    for (const t of Object.values(tbl)) { t.xw = r2(t.xw); t.luck = r2(t.hw - t.xw); }
+    console.assert(Math.abs(Object.values(tbl).reduce((a, t) => a + t.luck, 0)) < 0.05 * N, `luck should sum to ~0 in ${s}`);
     const pct = t => (t.w + t.t / 2) / Math.max(1, t.w + t.l + t.t);
     const standings = Object.values(tbl).map(t => ({ ...t, pf: r2(t.pf), pa: r2(t.pa) })).sort((a, b) => pct(b) - pct(a) || b.pf - a.pf);
     standings.forEach((t, i) => t.rank = i + 1);
@@ -241,7 +268,8 @@ async function main() {
   }
 
   // ---------- transactions ----------
-  const trades = [], moves = {}, tradedN = {};
+  const trades = [], moves = {}, tradedN = {}, outs = {}, faAdds = [];
+  const out = (pid, o, key, ts) => o && (outs[pid] ??= []).push([key, ts, o]);
   const mv = o => moves[o] ??= { trades: 0, waiver: 0, fa: 0, partners: {} };
   const side = (sides, o) => sides[o] ??= { players: [], picks: [], faab: 0 };
   for (const c of ctx) {
@@ -256,40 +284,52 @@ async function main() {
         for (const [pid, rid] of Object.entries(adds)) {
           const to = o(rid), from = drops[pid] != null ? o(drops[pid]) : null;
           side(sides, to).players.push(pid); tradedN[pid] = (tradedN[pid] || 0) + 1; touch(pid, to);
-          ev(pid, [ts, 'trade', to, from, t.transaction_id]);
+          ev(pid, [ts, 'trade', to, from, t.transaction_id]); out(pid, from, s * 100 + leg, ts);
         }
-        for (const [pid, rid] of Object.entries(drops)) if (adds[pid] == null) ev(pid, [ts, 'drop', o(rid), 'trade']);
+        for (const [pid, rid] of Object.entries(drops)) if (adds[pid] == null) { ev(pid, [ts, 'drop', o(rid), 'trade']); out(pid, o(rid), s * 100 + leg, ts); }
         for (const dp of t.draft_picks || []) {
           const map = ctx.find(x => x.s === +dp.season)?.rid2o || rid2o, res = pickIndex[`${dp.season}:${dp.round}:${dp.roster_id}`];
           side(sides, o(dp.owner_id)).picks.push({ s: +dp.season, r: dp.round, orig: map[dp.roster_id], from: o(dp.previous_owner_id), ...(res ? { pid: res.pid, l: res.l, by: res.o } : {}) });
         }
         for (const b of t.waiver_budget || []) side(sides, o(b.receiver)).faab += b.amount;
-        // "who won": starter points each side's incoming players scored for that side since the trade week
-        const key = s * 100 + leg;
+        // "who won", three ways: starter points and all points (bench too) the incoming players scored for
+        // that side since the trade week, and today's KTC value of what came in (used picks = the player drafted)
+        const key = s * 100 + leg, since = (log, pid, to) => (log[pid] || []).filter(x => x[1] === to && x[0] >= key).reduce((b, x) => b + x[2], 0);
         for (const [to, sd] of Object.entries(sides)) {
           const ids = [...sd.players, ...sd.picks.map(p => p.pid).filter(Boolean)];
-          sd.value = r2(ids.reduce((a, pid) => a + (ptsLog[pid] || []).filter(x => x[1] === to && x[0] >= key).reduce((b, x) => b + x[2], 0), 0));
+          sd.value = r2(ids.reduce((a, pid) => a + since(ptsLog, pid, to), 0));
+          sd.total = r2(ids.reduce((a, pid) => a + since(allLog, pid, to), 0));
+          if (ktcOn) sd.ktc = ids.reduce((a, pid) => a + ktcPlayer(pid), 0) + sd.picks.filter(p => !p.pid).reduce((a, p) => a + ktcPick(p.s, p.r), 0);
         }
-        trades.push({ id: t.transaction_id, s, w: leg, d: nyDate(ts), ts, owners: parts, sides });
+        const winBy = k => { const v = Object.entries(sides).map(([o, x]) => [o, x[k] || 0]).sort((a, b) => b[1] - a[1]); return v[0][1] > 0 && v[0][1] > (v[1]?.[1] ?? 0) ? v[0][0] : null; };
+        trades.push({ id: t.transaction_id, s, w: leg, d: nyDate(ts), ts, owners: parts, sides, win: { value: winBy('value'), total: winBy('total'), ktc: winBy('ktc') } });
         events.push({ d: nyDate(ts), t: 'trade', s, id: t.transaction_id });
         for (const p of parts) { mv(p).trades++; for (const q of parts) if (q !== p) mv(p).partners[q] = (mv(p).partners[q] || 0) + 1; }
       } else {
         const who = o((t.roster_ids || [])[0]);
         if (who && t.type === 'waiver') mv(who).waiver++; else if (who && t.type === 'free_agent') mv(who).fa++;
         const kind = t.type === 'commissioner' ? 'commish' : t.type;
-        for (const [pid, rid] of Object.entries(adds)) { touch(pid, o(rid)); ev(pid, [ts, 'add', o(rid), kind, t.settings?.waiver_bid ?? null]); }
-        for (const [pid, rid] of Object.entries(drops)) ev(pid, [ts, 'drop', o(rid), kind]);
+        for (const [pid, rid] of Object.entries(drops)) { ev(pid, [ts, 'drop', o(rid), kind]); out(pid, o(rid), s * 100 + leg, ts); }
+        for (const [pid, rid] of Object.entries(adds)) { touch(pid, o(rid)); ev(pid, [ts, 'add', o(rid), kind, t.settings?.waiver_bid ?? null]);
+          if (kind === 'waiver' || kind === 'free_agent') faAdds.push({ pid, o: o(rid), s, w: leg, k: s * 100 + leg, ts, d: nyDate(ts), kind, bid: t.settings?.waiver_bid ?? null }); }
       }
     }
   }
   trades.sort((a, b) => b.ts - a.ts);
 
+  // free-agent / waiver pickups: starter points for the adding owner until he left that roster (drop or trade)
+  for (const a of faAdds) {
+    const end = Math.min(...(outs[a.pid] || []).filter(x => x[2] === a.o && x[1] > a.ts).map(x => x[0]), Infinity);
+    a.pts = r2((ptsLog[a.pid] || []).filter(x => x[1] === a.o && x[0] >= a.k && x[0] < end).reduce((b, x) => b + x[2], 0));
+  }
+  const pickups = faAdds.filter(a => a.pts > 0).sort((a, b) => b.pts - a.pts).map(({ k, ts, ...a }) => a);
+
   // ---------- league-wide stats ----------
   const all = {}, h2h = {};
-  const A = o => all[o] ??= { reg: { w: 0, l: 0, t: 0, pf: 0, pa: 0 }, po: { w: 0, l: 0, pf: 0, pa: 0 }, titles: [], runnerUps: [], lasts: [], playoffs: [], seasons: [] };
+  const A = o => all[o] ??= { reg: { w: 0, l: 0, t: 0, pf: 0, pa: 0, hw: 0, xw: 0, apw: 0, apl: 0, apt: 0 }, po: { w: 0, l: 0, pf: 0, pa: 0 }, cons: { w: 0, l: 0, pf: 0, pa: 0 }, titles: [], runnerUps: [], lasts: [], playoffs: [], seasons: [] };
   const H = (a, b) => ((h2h[a] ??= {})[b] ??= { reg: [0, 0, 0], po: [0, 0] });
   for (const c of ctx) {
-    for (const t of c.standings) { const x = A(t.o); x.seasons.push(c.s); for (const k of ['w', 'l', 't', 'pf', 'pa']) x.reg[k] += t[k]; }
+    for (const t of c.standings) { const x = A(t.o); x.seasons.push(c.s); for (const k of ['w', 'l', 't', 'pf', 'pa', 'hw', 'xw', 'apw', 'apl', 'apt']) x.reg[k] += t[k]; }
     if (c.champ) A(c.champ).titles.push(c.s);
     if (c.runner) A(c.runner).runnerUps.push(c.s);
     if (c.last) A(c.last).lasts.push(c.s);
@@ -303,7 +343,11 @@ async function main() {
     } else if (g.win) { const l = g.win === g.a ? g.b : g.a; H(g.win, l).reg[0]++; H(l, g.win).reg[1]++; }
     else { H(g.a, g.b).reg[2]++; H(g.b, g.a).reg[2]++; }
   }
-  for (const x of Object.values(all)) for (const k of ['reg', 'po']) { x[k].pf = r2(x[k].pf); x[k].pa = r2(x[k].pa); }
+  for (const g of G.filter(g => g.type === 'cons')) {
+    const a = A(g.a).cons, b = A(g.b).cons; a.pf += g.ap; a.pa += g.bp; b.pf += g.bp; b.pa += g.ap;
+    A(g.win).cons.w++; A(g.win === g.a ? g.b : g.a).cons.l++;
+  }
+  for (const x of Object.values(all)) { for (const k of ['reg', 'po', 'cons']) { x[k].pf = r2(x[k].pf); x[k].pa = r2(x[k].pa); } x.reg.xw = r2(x.reg.xw); }
 
   const top = (arr, f, n = 10) => [...arr].sort(f).slice(0, n);
   const records = {};
@@ -328,6 +372,8 @@ async function main() {
   const seasonRows = ctx.filter(c => c.complete).flatMap(c => c.standings.map(t => ({ s: c.s, o: t.o, w: t.w, l: t.l, t: t.t, pf: t.pf, place: t.place, pct: (t.w + t.t / 2) / Math.max(1, t.w + t.l + t.t) })));
   records.bestSeasons = top(seasonRows, (a, b) => b.pct - a.pct || b.pf - a.pf, 5);
   records.worstSeasons = top(seasonRows, (a, b) => a.pct - b.pct || a.pf - b.pf, 5);
+  const luckRows = ctx.flatMap(c => c.standings.map(t => ({ s: c.s, o: t.o, hw: t.hw, xw: t.xw, luck: t.luck, apw: t.apw, apl: t.apl, apt: t.apt })));
+  records.luck = { lucky: top(luckRows, (a, b) => b.luck - a.luck, 5), unlucky: top(luckRows, (a, b) => a.luck - b.luck, 5) };
 
   // owner profiles
   const ownerStats = {};
@@ -341,6 +387,8 @@ async function main() {
       draft: ctx.flatMap(c => c.drafts.flatMap(dr => dr.picks.filter(p => p.o === o).map(p => ({ s: dr.season, l: p.l, pid: p.pid, startup: dr.startup })))),
       top5: scorers,
       best: top(seasonRows.filter(r => r.o === o), (a, b) => (a.place || 99) - (b.place || 99) || b.pct - a.pct, 1)[0] || null,
+      pickup: pickups.find(a => a.o === o) || null,
+      tradeRec: Object.fromEntries(['value', 'total', 'ktc'].map(k => [k, trades.filter(t => t.owners.includes(o) && t.win[k]).reduce((r, t) => (r[t.win[k] === o ? 0 : 1]++, r), [0, 0])])),
     };
   }
 
@@ -369,10 +417,11 @@ async function main() {
   const cur = ctx[ctx.length - 1];
   writeJSON(path.join(OUT, 'league.json'), {
     updated: new Date().toISOString(), leagueId: LEAGUE_ID, current: cur.s, name: cur.d.league.name, avatar: cur.d.league.avatar,
+    ktc: { format: ktcFmt, on: ktcOn, asOf: KTC.asOf || null },
     seasons: ctx.map(c => ({ s: c.s, id: c.id, status: c.status, champ: c.champ, runner: c.runner, last: c.last, ...c.settings })),
     owners: Object.fromEntries(Object.entries(owners).map(([o, x]) => [o, { ...x, name: (OV.names || {})[o] || x.name }])),
   });
-  writeJSON(path.join(OUT, 'stats.json'), { allTime: all, h2h, records, owners: ownerStats, leaders, events });
+  writeJSON(path.join(OUT, 'stats.json'), { allTime: all, h2h, records, owners: ownerStats, leaders, events, pickups: pickups.slice(0, 25) });
   writeJSON(path.join(OUT, 'trades.json'), trades);
   writeJSON(path.join(OUT, 'players.json'), players);
   console.log(`done: ${ctx.length} seasons, ${G.length} games, ${trades.length} trades, ${ids.size} players`);
