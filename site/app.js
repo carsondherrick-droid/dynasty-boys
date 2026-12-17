@@ -1,6 +1,7 @@
 // Single-page app: routes by URL hash (#/owner/<id>, #/player/<id>, ...). Data comes from data/*.json.
 const cache = {};
-const load = f => cache[f] ??= fetch('data/' + f).then(r => r.json());
+// no-cache: revalidate with the server so data files never mix old and new nightly builds
+const load = f => cache[f] ??= fetch('data/' + f, { cache: 'no-cache' }).then(r => r.json());
 const $app = document.getElementById('app');
 
 // ---------- helpers ----------
