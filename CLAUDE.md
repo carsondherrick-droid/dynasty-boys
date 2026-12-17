@@ -25,7 +25,7 @@ Never print big data into the conversation; inspect with tiny node one-liners (c
   pickups[{pid,o,s,w,d,kind,bid,pts}] (waiver/FA adds by starter pts until dropped/traded),
   owners{o:{trades,waiver,fa,partners,topPartner,pickup,tradeRec[w,l],starters{season:n},draft[],top5[[pid,pts]],best}},
   leaders{titles,traded,teams,points: [[pid,value]]}, events[{d:"YYYY-MM-DD",t:trade|title|draft|high,...}]
-- `trades.json`: newest first [{id,s,w,d,ts,owners[],sides:{o:{players[],picks[{s,r,orig,from,pid?,l?,by?}],faab,value,total,ktc?,score(0-100)}},win:owner|null}]
+- `trades.json`: newest first [{id,s,w,d,ts,owners[],sides:{o:{players[],picks[{s,r,orig,from,pid?,l?,by?}],faab,value,par(starter pts minus replacement),total,ktc?,score(0-100)}},pending,win:owner|null,lean:owner|null(KTC, while pending)}]
   total = all points (bench too) since the trade; ktc = current KTC value of incoming players/picks.
   value = starter points the side's incoming players (incl. players drafted with incoming picks) scored for that side since the trade week.
 - `players.json`: {pid:{n,p,t,a,pts:{o:[reg,po]},titles[seasons],traded,owners[],ev:[[date,type,owner,...]]}}
@@ -50,5 +50,5 @@ Site: `site/index.html`, `style.css`, `app.js` (routes object maps hash -> async
 Preview: `node scripts/serve.js` (port 8080; .claude/launch.json "site").
 Helpers also: tabs(id,{label:html}), pct(), wk(s,w). After editing app.js, reload the preview (browser caches it).
 Done: data script, Home, History, Seasons (#/seasons, #/season/<year>), Owners (#/owners, #/owner/<id>), Players (#/players), Player journey (#/player/<id>), Trades (#/trades, #/trade/<id>). All V1 pages done and hosted. Original page list: Season, Owners, Players, Player journey, Trades), then GitHub Pages + nightly Action.
-V2 done: luck index (History, season, owner), all-postseason + loser bracket records, best FA pickups (Players, owner), trade W-L by weighted score: starter 40%, KTC 40%, total 20% of each side's share (Trades, owner).
+V2 done: luck index (History, season, owner), all-postseason + loser bracket records, best FA pickups (Players, owner), trade verdict: pending until picks drafted and 13+ reg weeks since (lean = KTC); then score = KTC 50%, pts above replacement 35%, total 15% of each side's share. stats.repl{season:{pos:pts}} = replacement level (Trades, owner).
 V2 ideas (not built): power rankings, bench points (data already in weeks.teams.b), recaps, pick tracker, roster age.
