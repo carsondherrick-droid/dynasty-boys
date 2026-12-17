@@ -301,8 +301,13 @@ async function main() {
           sd.total = r2(ids.reduce((a, pid) => a + since(allLog, pid, to), 0));
           if (ktcOn) sd.ktc = ids.reduce((a, pid) => a + ktcPlayer(pid), 0) + sd.picks.filter(p => !p.pid).reduce((a, p) => a + ktcPick(p.s, p.r), 0);
         }
-        const winBy = k => { const v = Object.entries(sides).map(([o, x]) => [o, x[k] || 0]).sort((a, b) => b[1] - a[1]); return v[0][1] > 0 && v[0][1] > (v[1]?.[1] ?? 0) ? v[0][0] : null; };
-        trades.push({ id: t.transaction_id, s, w: leg, d: nyDate(ts), ts, owners: parts, sides, win: { value: winBy('value'), total: winBy('total'), ktc: winBy('ktc') } });
+        // verdict: each side's share of each measure, weighted; a measure nobody has yet (e.g. 0 points) drops out
+        const W = { value: 0.4, ktc: 0.4, total: 0.2 }, sum = k => Object.values(sides).reduce((a, x) => a + (x[k] || 0), 0);
+        const used = Object.keys(W).filter(k => sum(k) > 0), wsum = used.reduce((a, k) => a + W[k], 0);
+        for (const sd of Object.values(sides)) sd.score = wsum ? Math.round(100 * used.reduce((a, k) => a + W[k] * (sd[k] || 0) / sum(k), 0) / wsum) : null;
+        const rank = Object.entries(sides).sort((a, b) => (b[1].score ?? 0) - (a[1].score ?? 0));
+        const win = wsum && rank[0][1].score > (rank[1]?.[1].score ?? 0) ? rank[0][0] : null;
+        trades.push({ id: t.transaction_id, s, w: leg, d: nyDate(ts), ts, owners: parts, sides, win });
         events.push({ d: nyDate(ts), t: 'trade', s, id: t.transaction_id });
         for (const p of parts) { mv(p).trades++; for (const q of parts) if (q !== p) mv(p).partners[q] = (mv(p).partners[q] || 0) + 1; }
       } else {
@@ -388,7 +393,7 @@ async function main() {
       top5: scorers,
       best: top(seasonRows.filter(r => r.o === o), (a, b) => (a.place || 99) - (b.place || 99) || b.pct - a.pct, 1)[0] || null,
       pickup: pickups.find(a => a.o === o) || null,
-      tradeRec: Object.fromEntries(['value', 'total', 'ktc'].map(k => [k, trades.filter(t => t.owners.includes(o) && t.win[k]).reduce((r, t) => (r[t.win[k] === o ? 0 : 1]++, r), [0, 0])])),
+      tradeRec: trades.filter(t => t.owners.includes(o) && t.win).reduce((r, t) => (r[t.win === o ? 0 : 1]++, r), [0, 0]),
     };
   }
 

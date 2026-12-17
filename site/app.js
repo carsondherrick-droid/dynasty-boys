@@ -23,9 +23,9 @@ const date = d => d ? new Date(d + 'T12:00').toLocaleDateString('en-US', { month
 function tradeCard(t) {
   const sides = Object.entries(t.sides).map(([o, s]) => {
     const items = [...s.players.map(ply), ...s.picks.map(pick), ...(s.faab ? [`$${s.faab} FAAB`] : [])];
-    const m = (k, label, v) => `<div class="${t.win?.[k] === o ? 'won' : 'muted'}">${t.win?.[k] === o ? '✓ ' : ''}${v} ${label}</div>`;
     return `<div class="side">${own(o)} got<ul>${items.map(i => `<li>${i}</li>`).join('') || '<li class="muted">nothing</li>'}</ul>
-      ${m('value', 'starter pts since', num(s.value))}${m('total', 'total pts since', num(s.total))}${L.ktc.on ? m('ktc', 'KTC value now', (s.ktc || 0).toLocaleString()) : ''}</div>`;
+      <div class="muted">${num(s.value)} starter pts · ${num(s.total)} total pts${L.ktc.on ? ` · ${(s.ktc || 0).toLocaleString()} KTC` : ''}</div>
+      ${s.score != null ? `<div class="${t.win === o ? 'won' : 'muted'}">${t.win === o ? '✓ Won the trade · ' : ''}score ${s.score}</div>` : ''}</div>`;
   }).join('');
   return `<div class="trade"><div class="muted"><a href="#/trade/${t.id}">${date(t.d)}</a> · ${t.s} Week ${t.w}</div><div class="sides">${sides}</div></div>`;
 }
@@ -227,7 +227,7 @@ async function owner(o) {
     ${box('Trades', st.trades, st.topPartner ? `most with ${own(st.topPartner.o, false)} (${st.topPartner.n})` : '')}
     ${box('Waiver / FA adds', `${st.waiver} / ${st.fa}`)}
     ${st.pickup ? box('Best pickup', ply(st.pickup.pid), `${num(st.pickup.pts)} starter pts · ${st.pickup.s}`) : ''}
-    ${box('Trade record', rec(...st.tradeRec.value), `by starter pts · total pts ${rec(...st.tradeRec.total)}${L.ktc.on ? ` · KTC ${rec(...st.tradeRec.ktc)}` : ''}`)}
+    ${box('Trade record', rec(...st.tradeRec), 'trades won-lost')}
     </div></div>`;
 
   const bySeason = `<div class="card"><h2>Season by Season</h2><div class="scroll"><table>
@@ -316,9 +316,9 @@ async function trades() {
   return `<h1>Trades</h1><div class="card filters">
     ${sel('fo', 'All owners', Object.entries(L.owners).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([o, x]) => `<option value="${o}">${esc(x.name)}</option>`).join(''))}
     ${sel('fs', 'All seasons', [...L.seasons].reverse().map(s => `<option>${s.s}</option>`).join(''))}
-    <p class="muted">Each side is scored three ways; ✓ marks the winner. Starter pts = points the incoming players (including players drafted with incoming picks) scored in that team's starting lineup since the trade. Total pts = all their points since, bench included. ${L.ktc.on ? `KTC value = today's KeepTradeCut ${esc(L.ktc.format)} value of what came in${L.ktc.asOf ? ` (as of ${date(L.ktc.asOf)})` : ''}; unused picks count as that year's mid pick.` : `KTC values not loaded yet (league format: ${esc(L.ktc.format)}).`}</p></div>
-    <div class="card"><h2>Trade Records</h2><div class="scroll"><table><tr><th>Owner</th><th class="n">Trades</th><th class="n">Starter pts W-L</th><th class="n">Total pts W-L</th>${L.ktc.on ? '<th class="n">KTC W-L</th>' : ''}</tr>
-      ${Object.keys(S.owners).filter(o => S.owners[o].trades).sort((a, b) => S.owners[b].tradeRec.value[0] - S.owners[a].tradeRec.value[0]).map(o => { const r = S.owners[o].tradeRec; return `<tr><td>${own(o)}</td><td class="n">${S.owners[o].trades}</td><td class="n">${rec(...r.value)}</td><td class="n">${rec(...r.total)}</td>${L.ktc.on ? `<td class="n">${rec(...r.ktc)}</td>` : ''}</tr>`; }).join('')}
+    <p class="muted">✓ marks who won the trade, by a score out of 100 that weighs three measures: starter pts 40%, KTC value 40%, total pts 20%. Each side gets its share of each measure. Starter pts = points the incoming players (including players drafted with incoming picks) scored in that team's starting lineup since the trade. Total pts = all their points since, bench included. ${L.ktc.on ? `KTC value = today's KeepTradeCut ${esc(L.ktc.format)} value of what came in${L.ktc.asOf ? ` (as of ${date(L.ktc.asOf)})` : ''}; unused picks count as that year's mid pick.` : `KTC values not loaded yet (league format: ${esc(L.ktc.format)}).`}</p></div>
+    <div class="card"><h2>Trade Records</h2><div class="scroll"><table><tr><th>Owner</th><th class="n">Trades</th><th class="n">Won-Lost</th><th class="n">Win %</th></tr>
+      ${Object.keys(S.owners).filter(o => S.owners[o].trades).sort((a, b) => pct(...S.owners[b].tradeRec) - pct(...S.owners[a].tradeRec) || S.owners[b].tradeRec[0] - S.owners[a].tradeRec[0]).map(o => { const r = S.owners[o].tradeRec; return `<tr><td>${own(o)}</td><td class="n">${S.owners[o].trades}</td><td class="n">${rec(...r)}</td><td class="n">${pct(...r)}</td></tr>`; }).join('')}
     </table></div><div class="muted">Trades where nobody has scored yet count for neither side.</div></div>
     <div class="card" id="tlist"></div>`;
 }

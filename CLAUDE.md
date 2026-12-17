@@ -23,9 +23,9 @@ Never print big data into the conversation; inspect with tiny node one-liners (c
 - `stats.json`: allTime{o:{reg{w,l,t,pf,pa,hw,xw,apw,apl,apt},po{w,l,pf,pa},cons{w,l,pf,pa}(losers bracket),titles[],runnerUps[],lasts[],playoffs[],seasons[]}},
   h2h{a:{b:{reg:[w,l,t],po:[w,l]}}}, records{reg|po:{high,low,blowouts,narrow}, streaks{win,lose}, bestSeasons, worstSeasons, luck{lucky,unlucky}},
   pickups[{pid,o,s,w,d,kind,bid,pts}] (waiver/FA adds by starter pts until dropped/traded),
-  owners{o:{trades,waiver,fa,partners,topPartner,pickup,tradeRec{value|total|ktc:[w,l]},starters{season:n},draft[],top5[[pid,pts]],best}},
+  owners{o:{trades,waiver,fa,partners,topPartner,pickup,tradeRec[w,l],starters{season:n},draft[],top5[[pid,pts]],best}},
   leaders{titles,traded,teams,points: [[pid,value]]}, events[{d:"YYYY-MM-DD",t:trade|title|draft|high,...}]
-- `trades.json`: newest first [{id,s,w,d,ts,owners[],sides:{o:{players[],picks[{s,r,orig,from,pid?,l?,by?}],faab,value,total,ktc?}},win{value,total,ktc}:owner|null}]
+- `trades.json`: newest first [{id,s,w,d,ts,owners[],sides:{o:{players[],picks[{s,r,orig,from,pid?,l?,by?}],faab,value,total,ktc?,score(0-100)}},win:owner|null}]
   total = all points (bench too) since the trade; ktc = current KTC value of incoming players/picks.
   value = starter points the side's incoming players (incl. players drafted with incoming picks) scored for that side since the trade week.
 - `players.json`: {pid:{n,p,t,a,pts:{o:[reg,po]},titles[seasons],traded,owners[],ev:[[date,type,owner,...]]}}
@@ -50,5 +50,5 @@ Site: `site/index.html`, `style.css`, `app.js` (routes object maps hash -> async
 Preview: `node scripts/serve.js` (port 8080; .claude/launch.json "site").
 Helpers also: tabs(id,{label:html}), pct(), wk(s,w). After editing app.js, reload the preview (browser caches it).
 Done: data script, Home, History, Seasons (#/seasons, #/season/<year>), Owners (#/owners, #/owner/<id>), Players (#/players), Player journey (#/player/<id>), Trades (#/trades, #/trade/<id>). All V1 pages done and hosted. Original page list: Season, Owners, Players, Player journey, Trades), then GitHub Pages + nightly Action.
-V2 done: luck index (History, season, owner), all-postseason + loser bracket records, best FA pickups (Players, owner), trade W-L three ways (Trades, owner).
+V2 done: luck index (History, season, owner), all-postseason + loser bracket records, best FA pickups (Players, owner), trade W-L by weighted score: starter 40%, KTC 40%, total 20% of each side's share (Trades, owner).
 V2 ideas (not built): power rankings, bench points (data already in weeks.teams.b), recaps, pick tracker, roster age.
