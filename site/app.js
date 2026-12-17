@@ -228,7 +228,7 @@ async function owner(o) {
     ${box('Trades', st.trades, st.topPartner ? `most with ${own(st.topPartner.o, false)} (${st.topPartner.n})` : '')}
     ${box('Waiver / FA adds', `${st.waiver} / ${st.fa}`)}
     ${st.pickup ? box('Best pickup', ply(st.pickup.pid), `${num(st.pickup.pts)} starter pts · ${st.pickup.s}`) : ''}
-    ${box('Trade record', rec(...st.tradeRec), `trades won-lost · ${st.tradesPending} too early to tell`)}
+    ${box('Trade record', `<a href="#/trades/${o}/won">${st.tradeRec[0]}</a>-<a href="#/trades/${o}/lost">${st.tradeRec[1]}</a>`, `trades won-lost · <a href="#/trades/${o}/early">${st.tradesPending} too early to tell</a> · <a href="#/trades/${o}">all</a>`)}
     </div></div>`;
 
   const bySeason = `<div class="card"><h2>Season by Season</h2><div class="scroll"><table>
@@ -305,21 +305,25 @@ async function player(pid) {
 }
 
 window.filterTrades = async () => {
-  const T = await load('trades.json'), o = document.getElementById('fo').value, s = document.getElementById('fs').value;
-  const list = T.filter(t => (!o || t.owners.includes(o)) && (!s || t.s == s));
+  const T = await load('trades.json'), [o, s, r] = ['fo', 'fs', 'fr'].map(id => document.getElementById(id).value);
+  // result is from the chosen owner's side; with no owner, won/lost both mean "has a winner"
+  const res = t => t.pending ? 'early' : !t.win ? 'none' : !o ? 'decided' : t.win === o ? 'won' : 'lost';
+  const list = T.filter(t => (!o || t.owners.includes(o)) && (!s || t.s == s) && (!r || res(t) === r || (res(t) === 'decided' && (r === 'won' || r === 'lost'))));
   document.getElementById('tlist').innerHTML = `<p class="muted">${list.length} trade${list.length === 1 ? '' : 's'}</p>` + (list.map(tradeCard).join('') || '');
 };
 
-async function trades() {
+async function trades(fo = '', fr = '') {
   const S = await load('stats.json');
   const sel = (id, label, opts) => `<select id="${id}" onchange="filterTrades()"><option value="">${label}</option>${opts}</select>`;
+  const opt = (v, label, cur) => `<option value="${v}"${v === cur ? ' selected' : ''}>${label}</option>`;
   setTimeout(filterTrades);
   return `<h1>Trades</h1><div class="card filters">
-    ${sel('fo', 'All owners', Object.entries(L.owners).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([o, x]) => `<option value="${o}">${esc(x.name)}</option>`).join(''))}
+    ${sel('fo', 'All owners', Object.entries(L.owners).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([o, x]) => opt(o, esc(x.name), fo)).join(''))}
     ${sel('fs', 'All seasons', [...L.seasons].reverse().map(s => `<option>${s.s}</option>`).join(''))}
+    ${sel('fr', 'All results', [['won', '✓ Won'], ['lost', '✗ Lost'], ['early', '⏳ Too early to tell'], ['none', 'No decision']].map(([v, l]) => opt(v, l, fr)).join(''))}
     <p class="muted">⏳ Too early to tell = a pick in the trade hasn't been drafted yet, or fewer than ${S.decideWeeks} regular-season weeks have been played since; it leans toward whoever got more KTC value. After that, ✓ marks the winner by a score out of 100: KTC value 50%, points above replacement 35%, total pts 15%, each side getting its share of each. Starter pts = points the incoming players (including players drafted with incoming picks) scored in that team's starting lineup since the trade. Vs. replacement = those starter points minus what a waiver-level player at the same position averaged that season, so a disappointing starter can come out negative. Total pts = all their points since, bench included. ${L.ktc.on ? `KTC value = today's KeepTradeCut ${esc(L.ktc.format)} value of what came in${L.ktc.asOf ? ` (as of ${date(L.ktc.asOf)})` : ''}; unused picks count as that year's mid pick.` : `KTC values not loaded yet (league format: ${esc(L.ktc.format)}).`}</p></div>
     <div class="card"><h2>Trade Records</h2><div class="scroll"><table><tr><th>Owner</th><th class="n">Trades</th><th class="n">Won-Lost</th><th class="n">Win %</th><th class="n">Too early</th></tr>
-      ${Object.keys(S.owners).filter(o => S.owners[o].trades).sort((a, b) => pct(...S.owners[b].tradeRec) - pct(...S.owners[a].tradeRec) || S.owners[b].tradeRec[0] - S.owners[a].tradeRec[0]).map(o => { const r = S.owners[o].tradeRec; return `<tr><td>${own(o)}</td><td class="n">${S.owners[o].trades}</td><td class="n">${rec(...r)}</td><td class="n">${pct(...r)}</td><td class="n">${S.owners[o].tradesPending}</td></tr>`; }).join('')}
+      ${Object.keys(S.owners).filter(o => S.owners[o].trades).sort((a, b) => pct(...S.owners[b].tradeRec) - pct(...S.owners[a].tradeRec) || S.owners[b].tradeRec[0] - S.owners[a].tradeRec[0]).map(o => { const r = S.owners[o].tradeRec; return `<tr><td>${own(o)}</td><td class="n">${S.owners[o].trades}</td><td class="n"><a href="#/trades/${o}/won">${r[0]}</a>-<a href="#/trades/${o}/lost">${r[1]}</a></td><td class="n">${pct(...r)}</td><td class="n"><a href="#/trades/${o}/early">${S.owners[o].tradesPending}</a></td></tr>`; }).join('')}
     </table></div><div class="muted">Trades where nobody has scored yet count for neither side.</div></div>
     <div class="card" id="tlist"></div>`;
 }
